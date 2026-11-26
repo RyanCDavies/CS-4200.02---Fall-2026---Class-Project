@@ -191,8 +191,9 @@ class App:
         self.news_button = ttk.Button(downloads,text='Download news',command=self.download_news)
         self.news_button.grid(row=3,column=3,padx=4)
         ttk.Label(downloads,text='News uses tickers above; price dates do not filter recent news. Refresh cache applies to both.').grid(row=4,column=0,columnspan=4,sticky='w')
-        self.loss_canvas = tk.Canvas(self.root,height=165,background='white')
+        self.loss_canvas = tk.Canvas(self.root,height=225,background='white',highlightthickness=0)
         self.loss_canvas.pack(fill='x',padx=8)
+        self.loss_canvas.bind('<Configure>', lambda event: self.draw_losses())
         self.status = tk.StringVar(value="Ready — demo data is selected; offline mode is available."); ttk.Label(self.root, textvariable=self.status).pack(fill="x", padx=12)
         output_frame = ttk.Frame(self.root)
         output_frame.pack(fill='both',expand=True,padx=8,pady=8)
@@ -299,21 +300,56 @@ class App:
         self.download_events.put(('loss', (name, epoch, train, val)))
 
     def draw_losses(self):
-        self.loss_canvas.delete('all')
-        colors = ['#005030', '#e68a00', '#0077bb', '#b52b4c']
-        curves = list(self.losses.items())
-        max_epoch = max((p[0] for _, points in curves for p in points), default=1)
-        max_loss = max((max(p[1:]) for _, points in curves for p in points), default=1) or 1
-        width = max(500, self.loss_canvas.winfo_width())-30
-        for i, (name, points) in enumerate(curves):
-            for j, label in [(1, 'train'), (2, 'validation')]:
+        canvas = self.loss_canvas
+        canvas.delete('all')
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < 240 or height < 120:
+            return  # Wait for usable geometry, rather than drawing off-canvas.
+        names = ['ANN zero sentiment', 'ANN + sentiment']
+        max_epoch = max((p[0] for name in names for p in self.losses.get(name, [])), default=1)
+        max_loss = max((max(p[1:]) for name in names for p in self.losses.get(name, [])), default=0)
+        ceiling = max_loss * 1.05 if max_loss > 0 else 1.0
+        panel_width = width / 2
+        for i, name in enumerate(names):
+            origin = i * panel_width
+            left, right = origin + 65, origin + panel_width - 18
+            top, bottom = 60, height - 40
+            canvas.create_text(origin+panel_width/2, 14, text=name, font=('Segoe UI',10,'bold'))
+            for j, (label, color) in enumerate([('Train', '#005030'), ('Validation', '#c46a00')]):
+                x = left + j * (right-left)/2
+                canvas.create_line(x, 35, x+16, 35, fill=color, width=2,
+                                   dash=(5,3) if j else ())
+                canvas.create_text(x+20, 35, text=label, anchor='w', fill=color)
+            for fraction in [0, .5, 1]:
+                y = bottom - fraction*(bottom-top)
+                canvas.create_line(left,y,right,y,fill='#dddddd')
+                canvas.create_text(left-6,y,text='%.3g'%(fraction*ceiling),anchor='e')
+            canvas.create_line(left,top,left,bottom,right,bottom,fill='#666666')
+            canvas.create_text(left,top-10,text='MSE',anchor='w',fill='#666666')
+            ticks = sorted({1, max_epoch, (max_epoch+1)//2})
+            for epoch in ticks:
+                x = left+(epoch-1)*(right-left)/max(1,max_epoch-1)
+                canvas.create_text(x,bottom+13,text=str(epoch))
+            canvas.create_text((left+right)/2,height-7,text='Epoch (shared scales)')
+            points = sorted(self.losses.get(name, []))
+            if not points:
+                canvas.create_text((left+right)/2,(top+bottom)/2,text='Waiting for training',fill='#777777')
+            for j, color in [(1,'#005030'), (2,'#c46a00')]:
                 coords = []
-                for ep, tr, va in points:
-                    coords.extend([20+(ep-1)*width/max(1,max_epoch-1), 130-100*(tr if j==1 else va)/max_loss])
-                if len(coords)>2:
-                    self.loss_canvas.create_line(*coords, fill=colors[i*2+j-1], width=2)
-                self.loss_canvas.create_text(20+i*330, 10+j*14, anchor='w', text=name+' '+label, fill=colors[i*2+j-1])
-        self.loss_canvas.create_text(20, 150, anchor='w', text='Epoch 1 to %d | MSE range 0 to %.6f' % (max_epoch, max_loss))
+                for point in points:
+                    x = left+(point[0]-1)*(right-left)/max(1,max_epoch-1)
+                    y = bottom-point[j]/ceiling*(bottom-top)
+                    coords.extend([x,y])
+                tag = 'loss-%d-%d'%(i,j)
+                if len(points)>1:
+                    canvas.create_line(*coords,fill=color,width=2,dash=(5,3) if j==2 else (),tags=(tag,))
+                elif points:
+                    x,y = coords
+                    # Different marker shapes keep equal train/validation losses visible.
+                    if j==1:
+                        canvas.create_oval(x-5,y-5,x+5,y+5,outline=color,width=2,tags=(tag,))
+                    else:
+                        canvas.create_rectangle(x-2,y-2,x+2,y+2,fill=color,outline=color,tags=(tag,))
 
 
 if __name__ == "__main__":
