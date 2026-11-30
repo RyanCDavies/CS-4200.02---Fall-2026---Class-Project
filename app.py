@@ -357,4 +357,5 @@ class App:
 
 
 if __name__ == "__main__":
-    App(tk.Tk()).root.mainloop()
+    from webapp import serve
+    serve()

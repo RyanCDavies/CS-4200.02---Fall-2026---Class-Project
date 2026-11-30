@@ -285,12 +285,14 @@ def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
         row['x'][6], row['reason'] = sentiment.score(row)
         row['sentiment_available'] = row['reason'] != 'offline' and not row['reason'].startswith('offline:') and row['reason'] != 'No headlines in prior 7 days'
     section(log, 'SENTIMENT COVERAGE')
+    coverage_by_split = {}
     for name, block in [('Train',tr),('Validation',va),('Test',te)]:
         coverage = sentiment_coverage(block)
+        coverage_by_split[name.lower()] = coverage
         percent = 100 * coverage['scored'] / coverage['rows'] if coverage['rows'] else 0
         log('%s: scored %d/%d rows (%.1f%%); nonzero scores %d; distinct scored values %d' %
             (name,coverage['scored'],coverage['rows'],percent,coverage['nonzero'],coverage['distinct']))
-    train_has_sentiment_signal = sentiment_coverage(tr)['distinct'] > 1
+    train_has_sentiment_signal = coverage_by_split['train']['distinct'] > 1
     if not train_has_sentiment_signal:
         log('WARNING: training has no sentiment-score variation; the ANN cannot learn a sentiment effect from these rows.')
     if not llm:
@@ -363,9 +365,12 @@ def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
         log('Sentiment feature ablation is not measurable: the training sentiment feature was constant.')
     log('Sentiment overlay weight selected on validation: %.4f (search range: -%.4f to +%.4f).' %
         (weight,weight_limit,weight_limit))
+    test_top_pick_returns = {
+        'ann': float(top_pick_return(te,test_predictions[0],count)),
+        'overlay': float(top_pick_return(te,overlay_prediction,count)),
+    }
     log('Test top-%d daily mean forward return (gross, no fees): ANN %.4f%% | overlay %.4f%%.' %
-        (count,100*top_pick_return(te,test_predictions[0],count),
-         100*top_pick_return(te,overlay_prediction,count)))
+        (count,100*test_top_pick_returns['ann'],100*test_top_pick_returns['overlay']))
     fold_results, skipped_folds = walk_forward_splits(rows,train_end,val_end)
     section(log,'EXPANDING WALK-FORWARD EVALUATION')
     fold_zero_rows, fold_zero_preds, fold_overlay_preds = [], [], []
@@ -411,12 +416,28 @@ def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
             log('Fold %d sentiment-feature ANN excluded: no sentiment-score variation in training.' % fold_number)
     for warning in skipped_folds:
         log(warning)
+    walk_forward_summary = None
     if fold_zero_rows:
         wf_actual = np.array([r['y'] for r in fold_zero_rows])
         wf_zero = np.array(fold_zero_preds)
         wf_overlay = np.array(fold_overlay_preds)
         zero_direction, zero_mse = regression_metrics(wf_actual,wf_zero)
         overlay_direction, overlay_mse = regression_metrics(wf_actual,wf_overlay)
+        walk_forward_summary = {
+            'rows': len(wf_actual),
+            'folds': len(fold_weights),
+            'ann': {
+                'direction_accuracy': float(zero_direction),
+                'return_mse': float(zero_mse),
+                'mean_top_pick_return': float(top_pick_return(fold_zero_rows,wf_zero,count)),
+            },
+            'overlay': {
+                'direction_accuracy': float(overlay_direction),
+                'return_mse': float(overlay_mse),
+                'mean_top_pick_return': float(top_pick_return(fold_zero_rows,wf_overlay,count)),
+            },
+            'sentiment_feature': None,
+        }
         log('Combined out-of-sample rows: %d across %d expanding folds; fold weights: %s' %
             (len(wf_actual),len(fold_weights),', '.join('%.4f'%value for value in fold_weights)))
         log('Walk-forward ANN: direction %.3f%% | MSE %.6f | top-%d daily mean return %.4f%%' %
@@ -427,6 +448,12 @@ def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
             wf_feature_actual = np.array([r['y'] for r in fold_feature_rows])
             wf_feature = np.array(fold_feature_preds)
             feature_direction,feature_mse = regression_metrics(wf_feature_actual,wf_feature)
+            walk_forward_summary['sentiment_feature'] = {
+                'rows': len(wf_feature_actual),
+                'direction_accuracy': float(feature_direction),
+                'return_mse': float(feature_mse),
+                'mean_top_pick_return': float(top_pick_return(fold_feature_rows,wf_feature,count)),
+            }
             log('Walk-forward ANN with learned sentiment feature (%d rows): direction %.3f%% | MSE %.6f | top-%d daily mean return %.4f%%' %
                 (len(wf_feature_actual),100*feature_direction,feature_mse,count,
                  100*top_pick_return(fold_feature_rows,wf_feature,count)))
@@ -479,4 +506,33 @@ def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
     log('\n'.join(textwrap.fill(paragraph,width=88) for paragraph in explanation.splitlines()))
     section(log,'RAW PROMPT (sent only with LLM enabled)')
     log(prompt)
+    facts['dashboard'] = {
+        'data': {
+            'symbols': symbols,
+            'price_rows': len(prices),
+            'price_start': str(min(bar.day for bar in prices)),
+            'price_end': str(max(bar.day for bar in prices)),
+            'news_rows': len(news),
+        },
+        'decision_date': str(decision),
+        'sentiment_enabled': bool(llm),
+        'sentiment_coverage': coverage_by_split,
+        'model_comparison': [
+            {'model': row[0], 'direction_accuracy': row[1], 'return_mse': row[2]}
+            for row in comparison
+        ],
+        'test_top_pick_returns': test_top_pick_returns,
+        'walk_forward': walk_forward_summary,
+        'skipped_folds': skipped_folds,
+        'ranking': facts['ranking'],
+        'portfolio': {
+            'target': target,
+            'achieved': achieved,
+            'trades': trades,
+            'total_fee': total_fee,
+            'remaining_cash': remaining,
+            'tolerance': tolerance,
+        },
+        'explanation': explanation,
+    }
     return facts
