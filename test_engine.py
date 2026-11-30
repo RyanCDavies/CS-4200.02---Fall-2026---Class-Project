@@ -3,7 +3,8 @@ from datetime import date, timedelta
 from unittest.mock import Mock
 import numpy as np
 from app import Bar, Headline
-from engine import dataset, split, Sentiment, Network, plan
+from engine import (dataset, split, Sentiment, Network, plan, parse_trade_quantities, sentiment_coverage,
+                    tune_sentiment_weight, walk_forward_splits)
 
 
 class EngineTests(unittest.TestCase):
@@ -16,6 +17,33 @@ class EngineTests(unittest.TestCase):
         tr,va,te = split(rows,date(2020,5,1),date(2020,7,1))
         self.assertLess(max(r['label_end'] for r in tr),min(r['day'] for r in va))
         self.assertLess(max(r['label_end'] for r in va),min(r['day'] for r in te))
+
+    def test_sentiment_weight_uses_validation_only_and_coverage_counts_scored_zeros(self):
+        prediction = np.array([.01, -.02, .03, -.01])
+        sentiment = np.array([1., -1., 1., -1.])
+        actual = prediction + .1 * sentiment
+        self.assertAlmostEqual(tune_sentiment_weight(prediction,sentiment,actual,.2),.1)
+        rows = [
+            {'x':[0]*6+[0.], 'sentiment_available':True},
+            {'x':[0]*6+[.5], 'sentiment_available':True},
+            {'x':[0]*6+[0.], 'sentiment_available':False},
+        ]
+        self.assertEqual(sentiment_coverage(rows),dict(rows=3,scored=2,nonzero=1,distinct=2))
+        with self.assertRaises(ValueError):
+            tune_sentiment_weight(prediction,sentiment,actual,-.1)
+
+    def test_walk_forward_windows_are_disjoint_and_purge_labels(self):
+        bars = [Bar(date(2020,1,1)+timedelta(days=i),'X',100+i,1000) for i in range(300)]
+        rows = dataset(bars)
+        folds, skipped = walk_forward_splits(rows,date(2020,5,1),date(2020,7,1))
+        self.assertEqual(len(folds),3)
+        self.assertFalse(skipped)
+        test_days = []
+        for _, _, val_end, test_end, (train, validation, test) in folds:
+            self.assertTrue(all(row['label_end'] <= test_end for row in test))
+            self.assertTrue(all(row['label_end'] <= val_end for row in validation))
+            test_days.extend(row['day'] for row in test)
+        self.assertEqual(len(test_days),len(set(test_days)))
 
     def test_news_cutoff_offline_failure_and_clamp(self):
         day = date(2024,1,10)
@@ -30,9 +58,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(Sentiment(news,True,caller).score(row)[0],0)
 
     def test_planner_cash_and_noop(self):
-        trades,cash = plan({'A':10},{'B':9},{'A':10,'B':10},0,5)
+        trades,cash = plan({'A':10},{'B':1},{'A':10,'B':10},0,5)
         self.assertEqual([t['action'] for t in trades],['SELL','BUY'])
-        self.assertEqual(cash,0)
+        self.assertEqual(cash,80)
         self.assertTrue(all(t['cash']>=0 for t in trades))
         self.assertEqual(plan({'A':2},{'A':2},{'A':10},0,5),([],0))
         with self.assertRaises(ValueError): plan({}, {'B':10}, {'B':10}, 100,5)
@@ -57,6 +85,12 @@ class EngineTests(unittest.TestCase):
             model.fit(x,y,x,y,lambda *args: None)
         self.assertEqual(model.epochs_completed,11)
         self.assertEqual(model.best_epoch,1)
+
+    def test_trade_quantities_parse_and_validate(self):
+        self.assertEqual(parse_trade_quantities('1, 10,100,10'),(100,10,1))
+        for value in ['', '1,,10', '1.5,10', '0,10', '-1,10']:
+            with self.assertRaises(ValueError):
+                parse_trade_quantities(value)
 
 
 if __name__=='__main__': unittest.main()

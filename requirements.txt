@@ -1,3 +1,2 @@
 yfinance>=0.2.54,<2
 numpy>=2,<3
-scikit-learn>=1.6,<2

@@ -159,6 +159,7 @@ class App:
         self.refresh = tk.BooleanVar(value=False)
         self.download_events = queue.Queue()
         self.vars['holdings'] = tk.StringVar(value='{}')
+        self.vars.update({k:tk.StringVar(value=v) for k,v in {'trees':'100','depth':'8','sell_only':'','tolerance':'0','trade_quantities':'1,10,100'}.items()})
         self.vars['news_count'] = tk.StringVar(value='20')
         self.vars['early_stopping'] = tk.BooleanVar(value=False)
         self.vars['hidden'].set('32,16'); self.vars['lr'].set('0.001')
@@ -167,7 +168,7 @@ class App:
         self.root.after(100, self.poll_download)
     def _make_ui(self):
         top = ttk.Frame(self.root, padding=8); top.pack(fill="x")
-        fields = [("Prices CSV", "prices"), ("News CSV", "news"), ("Train end", "train_end"), ("Validation end", "val_end"), ("Hidden layers", "hidden"), ("Learning rate", "lr"), ("Epochs per model", "epochs"), ("Sentiment weight", "weight"), ("Stocks", "picks"), ("Cash", "cash"), ("Fee", "fee")]
+        fields = [("Prices CSV", "prices"), ("News CSV", "news"), ("Train end", "train_end"), ("Validation end", "val_end"), ("Hidden layers", "hidden"), ("Learning rate", "lr"), ("Epochs per model", "epochs"), ("Max sentiment weight", "weight"), ("Stocks", "picks"), ("Cash", "cash"), ("Fee", "fee")]
         for n, (label, key) in enumerate(fields):
             r, c = divmod(n, 4); ttk.Label(top, text=label).grid(row=r*2, column=c, sticky="w", padx=4); ttk.Entry(top, textvariable=self.vars[key], width=19).grid(row=r*2+1, column=c, sticky="we", padx=4, pady=(0,5))
         ttk.Button(top, text="Choose prices", command=lambda: self.pick("prices")).grid(row=1, column=4, sticky="e")
@@ -191,6 +192,9 @@ class App:
         self.news_button = ttk.Button(downloads,text='Download news',command=self.download_news)
         self.news_button.grid(row=3,column=3,padx=4)
         ttk.Label(downloads,text='News uses tickers above; price dates do not filter recent news. Refresh cache applies to both.').grid(row=4,column=0,columnspan=4,sticky='w')
+        for col,(label,key) in enumerate([('Forest trees','trees'),('Forest max depth','depth'),('Sell-only tickers','sell_only'),('Goal tolerance % (0 = exact)','tolerance'),('Trade quantities (comma separated)','trade_quantities')]):
+            ttk.Label(downloads,text=label).grid(row=5,column=col,sticky='w')
+            ttk.Entry(downloads,textvariable=self.vars[key],width=26 if key=='trade_quantities' else 22).grid(row=6,column=col,sticky='w')
         self.loss_canvas = tk.Canvas(self.root,height=225,background='white',highlightthickness=0)
         self.loss_canvas.pack(fill='x',padx=8)
         self.loss_canvas.bind('<Configure>', lambda event: self.draw_losses())

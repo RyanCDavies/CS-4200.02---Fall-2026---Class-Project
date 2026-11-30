@@ -20,9 +20,11 @@ env/
 !.env.example
 !.env.template
 
-# Downloaded stock data and generated verification output
+# Downloaded price/news caches and generated verification artifacts
 /data_cache/
 /real_run_output.txt
+/qwen_run_output.txt
+/qwen_run_audit.json
 *.log
 
 # Python build artifacts

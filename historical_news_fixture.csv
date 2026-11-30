@@ -1,0 +1,17 @@
+date,symbol,headline,source_url
+2023-02-02,AAPL,"Apple reports $117.2B revenue, down 5% year over year; Services sets a record and its installed base surpasses 2B.",https://www.apple.com/newsroom/2023/02/apple-reports-first-quarter-results/
+2023-05-04,AAPL,"Apple reports $94.8B revenue, down 3% year over year, with record Services revenue and March-quarter iPhone revenue.",https://www.apple.com/newsroom/2023/05/apple-reports-second-quarter-results/
+2023-08-03,AAPL,"Apple reports $81.8B revenue, down 1% year over year; diluted EPS rises 5% and Services revenue sets a record.",https://www.apple.com/newsroom/2023/08/apple-reports-third-quarter-results/
+2023-11-02,AAPL,"Apple reports $89.5B revenue, down 1% year over year; diluted EPS rises 13% and Services revenue reaches a record.",https://www.apple.com/newsroom/2023/11/apple-reports-fourth-quarter-results/
+2024-02-01,AAPL,"Apple reports $119.6B revenue, up 2% year over year, with diluted EPS up 16% and record Services revenue.",https://www.apple.com/newsroom/2024/02/apple-reports-first-quarter-results/
+2024-05-02,AAPL,"Apple reports $90.8B revenue, down 4% year over year, alongside record Services revenue.",https://www.apple.com/newsroom/2024/05/apple-reports-second-quarter-results/
+2024-08-01,AAPL,"Apple reports $85.8B revenue, up 5% year over year, and diluted EPS up 11%, with June-quarter records.",https://www.apple.com/newsroom/2024/08/apple-reports-third-quarter-results/
+2024-10-31,AAPL,"Apple reports $94.9B September-quarter revenue, up 6%; reported EPS reflects a one-time European state-aid charge.",https://www.apple.com/newsroom/2024/10/apple-reports-fourth-quarter-results/
+2023-01-24,MSFT,"Microsoft reports $52.7B revenue, up 2%; GAAP net income falls 12% and diluted EPS falls 11%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2023-Q2/press-release-webcast
+2023-04-25,MSFT,"Microsoft reports $52.9B revenue, up 7%; operating income, net income, and diluted EPS rise 10%, 9%, and 10%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2023-Q3/press-release-webcast
+2023-07-25,MSFT,"Microsoft reports $56.2B revenue, up 8%; net income grows 20% and diluted EPS grows 21%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2023-Q4/press-release-webcast
+2023-10-24,MSFT,"Microsoft reports $56.5B revenue, up 13%; operating income rises 25%, net income 27%, and diluted EPS 27%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2024-Q1/press-release-webcast
+2024-01-30,MSFT,"Microsoft reports $62.0B revenue, up 18%; net income and diluted EPS rise 33%, while Cloud revenue rises 24%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2024-Q2/press-release-webcast
+2024-04-25,MSFT,"Microsoft reports $61.9B revenue, up 17%; operating income rises 23%, net income 20%, and diluted EPS 20%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2024-Q3/press-release-webcast
+2024-07-30,MSFT,"Microsoft reports $64.7B revenue, up 15%; operating income rises 15%, net income 10%, and diluted EPS 10%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2024-Q4/press-release-webcast
+2024-10-30,MSFT,"Microsoft reports $65.6B revenue, up 16%; operating income rises 14%, net income 11%, and diluted EPS 10%.",https://www.microsoft.com/en-us/Investor/earnings/FY-2025-Q1/press-release-webcast

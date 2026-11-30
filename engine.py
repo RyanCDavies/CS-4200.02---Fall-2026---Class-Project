@@ -24,8 +24,9 @@ def dataset(prices):
             c = np.array([b.close for b in bars[i-50:i]])
             v = np.array([b.volume for b in bars[i-20:i]])
             ma50, ma20 = c.mean(), c[-20:].mean()
+            if v.mean()==0: continue
             x = [c[-1]/c[-6]-1, c[-1]/c[-21]-1, c[-1]/ma50,
-                 ma20/ma50, v[-1]/max(v.mean(), 1), np.std(c[-20:]/c[-21:-1]-1), 0.0]
+                 ma20/ma50, v[-1]/v.mean(), np.std(c[-20:]/c[-21:-1]-1,ddof=1), 0.0]
             end = bars[i+20] if i+20 < len(bars) else None
             rows.append(dict(day=bars[i].day, symbol=symbol, price=bars[i].close,
                              x=x, y=end.close/bars[i].close-1 if end else None,
@@ -33,16 +34,101 @@ def dataset(prices):
     return sorted(rows, key=lambda r: (r['day'], r['symbol']))
 
 
-def split(rows, train_end, val_end):
+def split(rows, train_end, val_end, test_end=None):
     if train_end >= val_end:
         raise ValueError('Training end must precede validation end.')
     # Purge every forward label crossing a boundary (20 actual symbol sessions).
     train = [r for r in rows if r['label_end'] and r['label_end'] <= train_end]
     val = [r for r in rows if r['day'] > train_end and r['label_end'] and r['label_end'] <= val_end]
-    test = [r for r in rows if r['day'] > val_end and r['y'] is not None]
+    test = [r for r in rows if r['day'] > val_end and r['y'] is not None and
+            (test_end is None or r['label_end'] <= test_end)]
     if not all([train, val, test]):
         raise ValueError('Not enough history for 50-session features, 20-session labels and three purged splits.')
     return train, val, test
+
+
+def sentiment_coverage(rows):
+    available = [r for r in rows if r.get('sentiment_available', False)]
+    values = [r['x'][6] for r in available]
+    return dict(rows=len(rows), scored=len(available),
+                nonzero=sum(abs(value) > 1e-12 for value in values),
+                distinct=len({round(value, 8) for value in values}))
+
+
+def walk_forward_splits(rows, train_end, val_end, folds=3):
+    latest_label_end = max((r['label_end'] for r in rows if r['label_end']), default=None)
+    if latest_label_end is None or latest_label_end <= val_end:
+        return [], ['No labeled dates remain after validation for walk-forward testing.']
+    step_days = math.ceil((latest_label_end - val_end).days / folds)
+    results, skipped = [], []
+    for index in range(folds):
+        offset = timedelta(days=index * step_days)
+        fold_train_end = train_end + offset
+        fold_val_end = val_end + offset
+        fold_test_end = min(latest_label_end, val_end + timedelta(days=(index + 1) * step_days))
+        try:
+            parts = split(rows, fold_train_end, fold_val_end, fold_test_end)
+        except ValueError as exc:
+            skipped.append('Fold %d skipped: %s' % (index + 1, exc))
+            continue
+        results.append((index + 1, fold_train_end, fold_val_end, fold_test_end, parts))
+    return results, skipped
+
+
+def tune_sentiment_weight(predictions, sentiments, actual, limit):
+    if limit < 0 or not math.isfinite(limit):
+        raise ValueError('Sentiment weight limit must be finite and nonnegative.')
+    candidates = np.linspace(-limit, limit, 41) if limit else np.array([0.0])
+    return float(min(candidates, key=lambda weight: (
+        float(np.mean((predictions + weight * sentiments - actual) ** 2)),
+        abs(weight), weight)))
+
+
+def regression_metrics(actual, predictions):
+    return (float(np.mean((predictions > 0) == (actual > 0))),
+            float(np.mean((predictions - actual) ** 2)))
+
+
+def top_pick_return(rows, predictions, count):
+    by_day = {}
+    for row, prediction in zip(rows, predictions):
+        by_day.setdefault(row['day'], []).append((prediction, row['y']))
+    daily_returns = []
+    for candidates in by_day.values():
+        picks = sorted(candidates, key=lambda item: item[0], reverse=True)[:count]
+        if picks:
+            daily_returns.append(float(np.mean([actual for _, actual in picks])))
+    return float(np.mean(daily_returns)) if daily_returns else float('nan')
+
+
+def fit_ann_pair(train, validation, hidden, lr, epochs, early_stopping, curve_callback):
+    y = np.array([r['y'] for r in train])
+    vy = np.array([r['y'] for r in validation])
+    models = []
+    for enabled in [False, True]:
+        train_x = np.array([r['x'] for r in train])
+        val_x = np.array([r['x'] for r in validation])
+        if not enabled:
+            train_x[:, 6] = 0
+            val_x[:, 6] = 0
+        mean, scale = train_x.mean(axis=0), train_x.std(axis=0)
+        scale[scale < 1e-9] = 1
+        train_x, val_x = (train_x - mean) / scale, (val_x - mean) / scale
+        name = 'ANN + sentiment' if enabled else 'ANN zero sentiment'
+        model = Network(hidden, lr, epochs, early_stopping=early_stopping)
+        model.fit(train_x, y, val_x, vy,
+                  lambda epoch, train_loss, val_loss: curve_callback(name, epoch, train_loss, val_loss))
+        models.append(dict(net=model, mean=mean, scale=scale,
+                           validation_prediction=model.predict(val_x)))
+    return models
+
+
+def predict_ann(model, rows, zero_sentiment=False):
+    features = np.array([r['x'] for r in rows])
+    if zero_sentiment:
+        features[:, 6] = 0
+    features = (features - model['mean']) / model['scale']
+    return model['net'].predict(features)
 
 
 class Sentiment:
@@ -144,40 +230,45 @@ def table(log, headers, rows):
     for row in rows: log(line(row))
 
 
-def plan(current, target, prices, cash, fee):
-    """Minimum transaction count under fixed per-symbol fee, unlimited lot size."""
-    trades = []
-    for selling in [True, False]:
-        # Proceeds first prevents a small sale's fee from blocking an otherwise legal plan.
-        order = sorted(set(current)|set(target), key=lambda s: (target.get(s,0)-current.get(s,0))*prices[s])
-        for symbol in order:
-            delta = target.get(symbol, 0)-current.get(symbol, 0)
-            if delta == 0 or (delta < 0) != selling:
-                continue
-            cash -= delta*prices[symbol]+fee
-            if cash < -1e-7:
-                raise ValueError('Insufficient cash for a legal trade sequence including fees.')
-            trades.append(dict(action='SELL' if selling else 'BUY', symbol=symbol,
-                               shares=abs(delta), price=prices[symbol], fee=fee, cash=cash))
-    return trades, cash
+from a1_planner import plan, allocate, cents
+from a2_forest import Forest
 
+
+def parse_trade_quantities(value):
+    if not isinstance(value, str):
+        raise ValueError('Trade quantities must be comma-separated positive whole numbers, for example 1,10,100.')
+    parts = value.split(',')
+    if not parts or any(not part.strip() for part in parts):
+        raise ValueError('Trade quantities must be comma-separated positive whole numbers, for example 1,10,100.')
+    try:
+        quantities = [int(part.strip()) for part in parts]
+    except ValueError as exc:
+        raise ValueError('Trade quantities must be comma-separated positive whole numbers, for example 1,10,100.') from exc
+    if any(quantity <= 0 for quantity in quantities):
+        raise ValueError('Trade quantities must be positive whole numbers.')
+    return tuple(sorted(set(quantities), reverse=True))
 
 def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
-    from sklearn.ensemble import RandomForestClassifier
     prices = load_prices('' if settings['prices']=='demo' else settings['prices'])
     if not prices:
         raise ValueError('Price file is empty.')
     symbols = sorted({b.symbol for b in prices})
     news = load_news('' if settings['news']=='demo' else settings['news'], symbols)
     rows = dataset(prices)
-    tr, va, te = split(rows, parse_day(settings['train_end']), parse_day(settings['val_end']))
+    train_end, val_end = parse_day(settings['train_end']), parse_day(settings['val_end'])
+    tr, va, te = split(rows, train_end, val_end)
     hidden = [int(h.strip()) for h in settings['hidden'].split(',')]
     lr, epochs = float(settings['lr']), int(settings['epochs'])
-    cash, fee, weight = float(settings['cash']), float(settings['fee']), float(settings['weight'])
+    cash, fee, weight_limit = float(settings['cash']), float(settings['fee']), float(settings['weight'])
     count = int(settings['picks'])
-    if not hidden or any(h <= 0 or h > 512 for h in hidden) or not 0 < lr <= 1 or not 0 < epochs <= 10000 or not 0 < count <= len(symbols) or not all(math.isfinite(v) for v in [cash,fee,weight]) or cash < 0 or fee < 0:
+    trade_quantities = parse_trade_quantities(settings.get('trade_quantities','1,10,100'))
+    if not hidden or any(h <= 0 or h > 512 for h in hidden) or not 0 < lr <= 1 or not 0 < epochs <= 10000 or not 0 < count <= len(symbols) or not all(math.isfinite(v) for v in [cash,fee,weight_limit]) or cash < 0 or fee < 0 or weight_limit < 0:
         raise ValueError('Invalid network, cash, fee, weight or stock-count settings.')
     current = json.loads(settings.get('holdings','{}'))
+    sell_only=set(settings.get('sell_only','').upper().replace(',',' ').split())
+    if not sell_only.issubset(symbols): raise ValueError('Sell-only tickers must be in loaded prices.')
+    tolerance=float(settings.get('tolerance','0'))
+    if not math.isfinite(tolerance) or not 0<=tolerance<=100: raise ValueError('Tolerance must be 0–100 percent.')
     if not isinstance(current,dict) or any(s not in symbols or type(q) is not int or q < 0 for s,q in current.items()):
         raise ValueError('Holdings must be JSON mapping loaded symbols to nonnegative whole shares.')
     section(log,'DATA')
@@ -192,85 +283,198 @@ def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
     sentiment = Sentiment(news,llm,caller)
     for row in rows:
         row['x'][6], row['reason'] = sentiment.score(row)
-    y, vy, ey = [np.array([r['y'] for r in block]) for block in [tr,va,te]]
-    models = []
+        row['sentiment_available'] = row['reason'] != 'offline' and not row['reason'].startswith('offline:') and row['reason'] != 'No headlines in prior 7 days'
+    section(log, 'SENTIMENT COVERAGE')
+    for name, block in [('Train',tr),('Validation',va),('Test',te)]:
+        coverage = sentiment_coverage(block)
+        percent = 100 * coverage['scored'] / coverage['rows'] if coverage['rows'] else 0
+        log('%s: scored %d/%d rows (%.1f%%); nonzero scores %d; distinct scored values %d' %
+            (name,coverage['scored'],coverage['rows'],percent,coverage['nonzero'],coverage['distinct']))
+    train_has_sentiment_signal = sentiment_coverage(tr)['distinct'] > 1
+    if not train_has_sentiment_signal:
+        log('WARNING: training has no sentiment-score variation; the ANN cannot learn a sentiment effect from these rows.')
+    if not llm:
+        log('WARNING: local Qwen is disabled; all sentiment scores are neutral.')
+    section(log, 'FEATURE AND LABEL PREVIEW')
+    log('Raw features before normalization; one labeled example per symbol per split.\nFeature windows end before the decision date. Label end is 20 trading sessions later.')
+    preview = []
+    for split_name, block in [('Train',tr),('Validation',va),('Test',te)]:
+        for symbol in symbols:
+            sample = next((r for r in block if r['symbol']==symbol), None)
+            if sample:
+                preview.append([split_name,symbol,str(sample['day']),str(sample['label_end'])]+
+                               ['%.6f'%v for v in sample['x']]+['%.6f'%sample['y']])
+    table(log,['Split','Symbol','Decision date','Label end']+FEATURES+['Forward return'],preview)
     early_stopping = settings.get('early_stopping', False)
     log('\nTraining: %d epochs PER MODEL; two ANN runs for the sentiment comparison.\nEarly stopping: %s' % (epochs, 'enabled (patience 10; restore best validation weights)' if early_stopping else 'disabled (run every requested epoch; retain final weights)'))
-    for enabled in [False,True]:
-        arrays = [np.array([r['x'] for r in block]) for block in [tr,va,te]]
-        if not enabled:
-            for a in arrays: a[:,6] = 0
-        mu, sd = arrays[0].mean(axis=0), arrays[0].std(axis=0)
-        sd[sd<1e-9] = 1
-        tx,vx,ex = [(a-mu)/sd for a in arrays]
+    models = fit_ann_pair(tr, va, hidden, lr, epochs, early_stopping, curve)
+    for enabled, model in enumerate(models):
+        mean, scale = model['mean'], model['scale']
+        tx = np.array([r['x'] for r in tr])
+        if enabled == 0:
+            tx[:, 6] = 0
+        tx = (tx - mean) / scale
         name = 'ANN + sentiment' if enabled else 'ANN zero sentiment'
         section(log, name.upper()+' — NORMALIZATION AND TRAINING')
         log('Statistics fitted on training rows only; reused for validation and test.')
         table(log, ['Feature', 'Training mean', 'Scale std', 'Normalized mean'],
-              [[feature, '%.8f'%m, '%.8f'%s, '%.8f'%z] for feature,m,s,z in zip(FEATURES,mu,sd,tx.mean(axis=0))])
-        net = Network(hidden,lr,epochs,early_stopping=early_stopping)
-        net.fit(tx,y,vx,vy,lambda ep,a,b: curve(name,ep,a,b))
+              [[feature, '%.8f'%m, '%.8f'%s, '%.8f'%z] for feature,m,s,z in zip(FEATURES,mean,scale,tx.mean(axis=0))])
+        net = model['net']
         log('\n%s: completed %d/%d epochs (%s).\nBest validation epoch: %d. Using %s weights.' % (name,net.epochs_completed,epochs,net.stop_reason,net.best_epoch,'best validation' if early_stopping else 'final epoch'))
-        models.append((net,mu,sd,net.predict(ex)))
-    forest = RandomForestClassifier(n_estimators=100,max_depth=6,min_samples_leaf=5,random_state=7,n_jobs=1)
+    y = np.array([r['y'] for r in tr])
+    vy = np.array([r['y'] for r in va])
+    ey = np.array([r['y'] for r in te])
+    test_predictions = []
+    for enabled, model in enumerate(models):
+        test_x = np.array([r['x'] for r in te])
+        if enabled == 0:
+            test_x[:, 6] = 0
+        test_x = (test_x - model['mean']) / model['scale']
+        test_predictions.append(model['net'].predict(test_x))
+    weight = tune_sentiment_weight(models[0]['validation_prediction'],
+                                   np.array([r['x'][6] for r in va]), vy, weight_limit)
+    forest = Forest(int(settings.get('trees',100)),int(settings.get('depth',8)))
     forest.fit(np.array([r['x'][:6] for r in tr]), y>0)
     forest_pred = forest.predict(np.array([r['x'][:6] for r in te]))
     baseline = bool(np.mean(y>0)>=.5)
+    test_sentiments = np.array([r['x'][6] for r in te])
+    overlay_prediction = test_predictions[0] + weight * test_sentiments
     section(log,'MODEL COMPARISON')
     comparison = [['Majority-class baseline', '%.3f%%' % (100*np.mean((ey>0)==baseline)), 'N/A'],
-                  ['Replacement random forest', '%.3f%%' % (100*np.mean(forest_pred==(ey>0))), 'N/A (classifier)']]
-    for name,model in zip(['ANN zero sentiment','ANN + sentiment'],models):
-        pred = model[3]
+                  ['A2 forest (Python translation)', '%.3f%%' % (100*np.mean(forest_pred==(ey>0))), 'N/A (classifier)']]
+    log('A2 forest train accuracy: %.3f%% | training-majority baseline train: %.3f%%' % (100*np.mean(forest.predict(np.array([r['x'][:6] for r in tr]))==(y>0)),100*np.mean((y>0)==baseline)))
+    for name,pred in [('ANN zero sentiment',test_predictions[0])]:
         comparison.append([name, '%.3f%%'%(100*np.mean((pred>0)==(ey>0))), '%.6f'%np.mean((pred-ey)**2)])
+    if train_has_sentiment_signal:
+        pred = test_predictions[1]
+        comparison.append(['ANN with sentiment feature',
+                           '%.3f%%'%(100*np.mean((pred>0)==(ey>0))),
+                           '%.6f'%np.mean((pred-ey)**2)])
+    else:
+        comparison.append(['ANN with sentiment feature', 'N/A', 'N/A (no train variation)'])
+    comparison.append(['ANN + validation-tuned sentiment overlay',
+                       '%.3f%%'%(100*np.mean((overlay_prediction>0)==(ey>0))),
+                       '%.6f'%np.mean((overlay_prediction-ey)**2)])
     table(log,['Model','Direction accuracy','Return MSE'],comparison)
-    log('Sentiment ablation max prediction difference: %.8f' % np.max(np.abs(models[0][3]-models[1][3])))
-    if not any(r['x'][6] for r in tr+va+te):
-        log('All historical sentiment is zero: this run cannot establish an LLM benefit.')
+    if train_has_sentiment_signal:
+        log('Sentiment feature ablation max prediction difference: %.8f' %
+            np.max(np.abs(test_predictions[0]-test_predictions[1])))
+    else:
+        log('Sentiment feature ablation is not measurable: the training sentiment feature was constant.')
+    log('Sentiment overlay weight selected on validation: %.4f (search range: -%.4f to +%.4f).' %
+        (weight,weight_limit,weight_limit))
+    log('Test top-%d daily mean forward return (gross, no fees): ANN %.4f%% | overlay %.4f%%.' %
+        (count,100*top_pick_return(te,test_predictions[0],count),
+         100*top_pick_return(te,overlay_prediction,count)))
+    fold_results, skipped_folds = walk_forward_splits(rows,train_end,val_end)
+    section(log,'EXPANDING WALK-FORWARD EVALUATION')
+    fold_zero_rows, fold_zero_preds, fold_overlay_preds = [], [], []
+    fold_feature_rows, fold_feature_preds = [], []
+    fold_weights = []
+    for fold_number, fold_train_end, fold_val_end, fold_test_end, parts in fold_results:
+        fold_train, fold_validation, fold_test = parts
+        if fold_number == 1:
+            fold_models = models
+        else:
+            log('Training fold %d through %s (validation through %s).' %
+                (fold_number,fold_train_end,fold_val_end))
+            fold_models = fit_ann_pair(fold_train,fold_validation,hidden,lr,epochs,
+                                       early_stopping,lambda *args: None)
+        fold_train_signal = sentiment_coverage(fold_train)['distinct'] > 1
+        fold_y = np.array([r['y'] for r in fold_test])
+        fold_zero = predict_ann(fold_models[0],fold_test,zero_sentiment=True)
+        fold_feature = predict_ann(fold_models[1],fold_test,zero_sentiment=False)
+        fold_validation_y = np.array([r['y'] for r in fold_validation])
+        fold_weight = tune_sentiment_weight(
+            fold_models[0]['validation_prediction'],
+            np.array([r['x'][6] for r in fold_validation]),
+            fold_validation_y,weight_limit)
+        fold_values = np.array([r['x'][6] for r in fold_test])
+        fold_overlay = fold_zero + fold_weight * fold_values
+        train_coverage = sentiment_coverage(fold_train)
+        val_coverage = sentiment_coverage(fold_validation)
+        test_coverage = sentiment_coverage(fold_test)
+        log('Fold %d | train %s | validation %s | test %s | tuned weight %.4f | %d test rows' %
+            (fold_number,
+             '%d/%d scored'%(train_coverage['scored'],train_coverage['rows']),
+             '%d/%d scored'%(val_coverage['scored'],val_coverage['rows']),
+             '%d/%d scored'%(test_coverage['scored'],test_coverage['rows']),
+             fold_weight,len(fold_test)))
+        fold_zero_rows.extend(fold_test)
+        fold_zero_preds.extend(fold_zero)
+        fold_overlay_preds.extend(fold_overlay)
+        fold_weights.append(fold_weight)
+        if fold_train_signal:
+            fold_feature_rows.extend(fold_test)
+            fold_feature_preds.extend(fold_feature)
+        else:
+            log('Fold %d sentiment-feature ANN excluded: no sentiment-score variation in training.' % fold_number)
+    for warning in skipped_folds:
+        log(warning)
+    if fold_zero_rows:
+        wf_actual = np.array([r['y'] for r in fold_zero_rows])
+        wf_zero = np.array(fold_zero_preds)
+        wf_overlay = np.array(fold_overlay_preds)
+        zero_direction, zero_mse = regression_metrics(wf_actual,wf_zero)
+        overlay_direction, overlay_mse = regression_metrics(wf_actual,wf_overlay)
+        log('Combined out-of-sample rows: %d across %d expanding folds; fold weights: %s' %
+            (len(wf_actual),len(fold_weights),', '.join('%.4f'%value for value in fold_weights)))
+        log('Walk-forward ANN: direction %.3f%% | MSE %.6f | top-%d daily mean return %.4f%%' %
+            (100*zero_direction,zero_mse,count,100*top_pick_return(fold_zero_rows,wf_zero,count)))
+        log('Walk-forward ANN + tuned sentiment overlay: direction %.3f%% | MSE %.6f | top-%d daily mean return %.4f%%' %
+            (100*overlay_direction,overlay_mse,count,100*top_pick_return(fold_zero_rows,wf_overlay,count)))
+        if fold_feature_rows:
+            wf_feature_actual = np.array([r['y'] for r in fold_feature_rows])
+            wf_feature = np.array(fold_feature_preds)
+            feature_direction,feature_mse = regression_metrics(wf_feature_actual,wf_feature)
+            log('Walk-forward ANN with learned sentiment feature (%d rows): direction %.3f%% | MSE %.6f | top-%d daily mean return %.4f%%' %
+                (len(wf_feature_actual),100*feature_direction,feature_mse,count,
+                 100*top_pick_return(fold_feature_rows,wf_feature,count)))
+        else:
+            log('No fold had enough training sentiment variation to evaluate the learned sentiment feature.')
+    else:
+        log('No valid walk-forward folds; choose earlier train/validation dates or a longer price history.')
     # Common date with a feature-ready row for every symbol, including latest unlabeled rows.
     common = set.intersection(*[{r['day'] for r in rows if r['symbol']==s} for s in symbols])
     if not common:
         raise ValueError('No common decision date for all symbols.')
     decision = max(common)
     candidates = [r for r in rows if r['day']==decision]
-    net,mu,sd,_ = models[1]
-    for r in candidates:
-        r['pred'] = float(net.predict((np.array([r['x']])-mu)/sd)[0])
-        r['score'] = r['pred']+weight*r['x'][6]
+    latest_predictions = predict_ann(models[0],candidates,zero_sentiment=True)
+    for row,prediction in zip(candidates,latest_predictions):
+        row['pred'] = float(prediction)
+        row['score'] = row['pred']+weight*row['x'][6]
     candidates.sort(key=lambda r:r['score'],reverse=True)
     section(log,'PREDICTIONS + SENTIMENT')
-    log('Decision: %s; simulated execution at supplied adjusted close.\nFinal score = predicted return + sentiment weight * sentiment.\n' % decision)
+    log('Decision: %s; simulated execution at supplied adjusted close.\nFinal score = price-only ANN return + validation-tuned sentiment weight * sentiment (%.4f).\n' % (decision,weight))
     table(log,['Symbol','Expected return','Sentiment','Final score','Reason'],
           [[r['symbol'],'%.3f%%'%(r['pred']*100),'%.3f'%r['x'][6],'%.5f'%r['score'],r['reason']] for r in candidates])
-    lookup = {r['symbol']:r['price'] for r in candidates}
-    budget = cash+sum(q*lookup[s] for s,q in current.items())
-    picks = candidates[:count]
-    # Reserve an upper bound: one fee per possibly changed symbol.
-    reserve = fee*len(set(current)|{r['symbol'] for r in picks})
-    per_stock = max(0,budget-reserve)/len(picks)
-    target = {r['symbol']:int(per_stock//r['price']) for r in picks}
-    trades,remaining = plan(current,target,lookup,cash,fee)
-    total_fee = sum(t['fee'] for t in trades)
+    lookup = {r['symbol']:cents(r['price'])/100 for r in candidates}
+    cash,fee=cents(cash)/100,cents(fee)/100
+    target=allocate([r['symbol'] for r in candidates],current,lookup,cash,fee,count,sell_only,trade_quantities)
+    trades,remaining = plan(current,target,lookup,cash,fee,sell_only,tolerance,lots=trade_quantities)
+    achieved=dict(current)
+    for t in trades:
+        achieved[t['symbol']]=achieved.get(t['symbol'],0)+(t['shares'] if t['action']=='BUY' else -t['shares'])
+    total_fee = sum(cents(t['fee']) for t in trades)/100
     section(log,'GOAL PORTFOLIO')
     table(log,['Symbol','Shares','Price','Position value'],
           [[s,q,'$%.4f'%lookup[s],'$%.2f'%(q*lookup[s])] for s,q in target.items()])
-    log('\nPortfolio value: $%.2f | fees: $%.2f | cash left: $%.2f' % (sum(q*lookup[s] for s,q in target.items()),total_fee,remaining))
+    log('\nPortfolio value: $%.2f | fees: $%.2f | cash left: $%.2f' % (sum(q*lookup[s] for s,q in achieved.items()),total_fee,remaining))
+    log('Achieved holdings: '+json.dumps(achieved)+' | goal tolerance: %.2f%%'%tolerance)
     section(log,'TRADE PLAN')
-    log('Replacement fixed-fee planner (original A1 source not supplied).\n')
+    log('A1 A* planner translated to Python. Allowed trade quantities: %s; prices fixed in cents.\n' %
+        ', '.join(str(quantity) for quantity in trade_quantities))
     table(log,['Action','Shares','Symbol','Price','Fee','Running cash'],
           [[t['action'],t['shares'],t['symbol'],'$%.4f'%t['price'],'$%.2f'%t['fee'],'$%.2f'%t['cash']] for t in trades])
-    log('Total fee: $%.2f. One trade per changed symbol is minimal under this fixed-fee model.' % total_fee)
-    facts = dict(decision=str(decision),holdings=current,target=target,trades=trades,total_fee=total_fee,remaining_cash=remaining,
+    log('Total fee: $%.2f | %d legal quantity trades; A* minimizes trade count.' % (total_fee,len(trades)))
+    facts = dict(decision=str(decision),holdings=current,target=target,achieved=achieved,tolerance=tolerance,sell_only=sorted(sell_only),trades=trades,total_fee=total_fee,remaining_cash=remaining,sentiment_weight=weight,
                  ranking=[dict(symbol=r['symbol'], predicted_return=r['pred'], sentiment=r['x'][6], score=r['score'], reason=r['reason']) for r in candidates])
-    prompt = 'Return JSON {"explanation":"one paragraph"}.\nExplain this simulated plan using only these supplied facts.\nDo not calculate, add numbers or promise returns.\n\n'+json.dumps(facts,indent=2)
-    explanation = 'The simulation uses %d trades with $%.2f in fees and leaves $%.2f cash. Holdings move to the highest-ranked stocks using whole shares and a fee reserve.' % (len(trades),total_fee,remaining)
-    if llm:
-        try:
-            answer = caller(prompt)['explanation']
-            if not isinstance(answer,str) or not answer.strip(): raise ValueError('Empty explanation')
-            explanation = answer
-        except Exception as exc:
-            explanation = 'Offline template (%s): %s' % (exc,explanation)
+    from explanation import explain
+    explanation, prompt, explanation_audit = explain(facts,llm,caller)
+    facts['explanation_audit'] = explanation_audit
     section(log,'EXPLANATION')
+    log('Source: %s | Validation: %s\n' % (explanation_audit['mode'],explanation_audit['validation']))
     import textwrap
     log('\n'.join(textwrap.fill(paragraph,width=88) for paragraph in explanation.splitlines()))
     section(log,'RAW PROMPT (sent only with LLM enabled)')
