@@ -46,9 +46,18 @@
             <div class="button-align"><button id="download-news" class="button button-secondary" type="button">Download news</button></div>
           </div>
         </div>
+        <div class="field-pair">
+          <div><label for="news-mode">News source</label><select id="news-mode" class="styled-select"><option>GDELT + Yahoo</option><option>GDELT only</option><option>Yahoo only</option></select></div>
+          <div><label for="gdelt-sampling">GDELT sampling</label><select id="gdelt-sampling" class="styled-select" title="Monthly downloads one archive per month; weekly downloads one per week; daily downloads every archive date."><option value="monthly">Monthly</option><option value="weekly">Weekly</option><option value="daily">Daily</option></select></div>
+        </div>
+        <div>
+          <label for="gdelt-aliases">GDELT aliases</label><input id="gdelt-aliases" title="Enter aliases as TICKER=Company;TICKER=Company" aria-label="GDELT ticker aliases" value="AAPL=Apple;MSFT=Microsoft;GOOGL=Google;AMZN=Amazon">
+        </div>
         <label class="upload-control" for="news-file"><span>Upload historical news CSV</span><span id="news-source" class="source-pill">Demo data</span></label>
         <input id="news-file" class="file-input" type="file" accept=".csv,text/csv">
-        <p class="help-text">Price CSV: date, symbol, close, volume. News CSV: date, symbol, headline. Uploads stay on this computer.</p>
+        <label class="upload-control" for="gdelt-file"><span>Upload GDELT GKG ZIP/CSV</span><span id="gdelt-source" class="source-pill">None selected</span></label>
+        <input id="gdelt-file" class="file-input" type="file" accept=".zip,.csv,.tsv,.txt">
+        <p class="help-text">Price CSV: date, symbol, close, volume. News CSV: date, symbol, headline. Download news automatically fetches and caches GDELT archives for the selected date range.</p>
       </section>
 
       <details class="setup-card" open>

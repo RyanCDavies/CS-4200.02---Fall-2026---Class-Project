@@ -513,6 +513,7 @@ def run(settings, llm, log, curve, caller, load_prices, load_news, parse_day):
             'price_start': str(min(bar.day for bar in prices)),
             'price_end': str(max(bar.day for bar in prices)),
             'news_rows': len(news),
+            'news_sampling': str(settings.get('news_sampling', 'uploaded/custom')),
         },
         'decision_date': str(decision),
         'sentiment_enabled': bool(llm),

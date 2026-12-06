@@ -6,7 +6,7 @@ This local browser application follows the supplied project walkthrough: six pri
 
 ```powershell
 python -m pip install -r requirements.txt
-python app.py
+python webapp.py
 ```
 
 The app starts a server bound to `127.0.0.1:8000` and opens the dashboard in your browser. If it does not open automatically, visit `http://127.0.0.1:8000`. The server accepts connections only from this computer; do not expose it to a public network. Upload CSVs in the Data panel or use the included demo data. Price CSV columns: `date,symbol,close,volume`. News CSV columns: `date,symbol,headline` (the loader also accepts common `ticker`, `title`, and `text` names). Uploads remain local in the ignored `data_cache` directory.
@@ -31,7 +31,7 @@ The three-fold expanding walk-forward evaluation retrains on progressively later
 
 ```powershell
 python -m pip install -r requirements.txt
-python app.py
+python webapp.py
 ```
 
 Enter tickers (for example `AAPL, MSFT, GOOGL, AMZN`) and start/end dates in the Data panel, then click **Download / load prices**. The end date is exclusive. Downloads use adjusted daily closing prices and volume through [yfinance](https://ranaroussi.github.io/yfinance/reference/api/yfinance.download.html). Adjusted historical closes are training data, not live executable quotes.
@@ -49,13 +49,25 @@ Enter the same tickers used for prices, set **Recent headlines per ticker** (1�
 CSV files are stored in `data_cache/news` and automatically selected for the run. Repeating the same request reuses the saved file offline; check **Refresh cache** to fetch newer headlines. Download exceptions and all-empty results preserve any previous cache. Empty individual tickers are reported. Preview headlines and the publication range appear in Live activity.
 
 Enable **Score headlines with local Qwen** and run the pipeline to score the downloaded text. Downloading alone does not enable the LLM or start training. Date-only filtering conservatively excludes all decision-day news. Recent news is not a historical archive: it will not supply sentiment for old training/test dates. The seven-day pre-decision filter remains enforced; missing eligible news means zero sentiment.
+
+### Import historical GDELT news
+
+The app can download and import GDELT Global Knowledge Graph archives without an API key. Click **Download news** after entering tickers and the price date range; the app downloads the matching GKG archives, caches them in `data_cache/gdelt`, extracts matching company headlines, and creates the normalized news CSV automatically. **GDELT sampling** defaults to monthly to reduce network and storage use; weekly and daily modes are also available. A previously uploaded GDELT `.gkg.csv.zip` or CSV may still be selected if preferred. The **News source** modes are:
+
+- **GDELT only** uses the selected archive files.
+- **GDELT + Yahoo** imports the archive and supplements it with Yahoo's recent headlines.
+- **Yahoo only** preserves the original recent-news behavior.
+
+Set the GDELT archive files to cover the same dates as the price data. The importer reads the publication date, URL, publisher, organization mentions, and `<PAGE_TITLE>` headline from each GKG record, filters records to the selected tickers/date range, removes duplicates, and writes the normalized CSV into `data_cache/news`. Since GDELT usually names a company rather than its ticker, enter aliases such as `AAPL=Apple;MSFT=Microsoft` in **GDELT aliases**. The importer keeps only headlines published before each decision date; Qwen scoring still uses the existing seven-day lookback and never uses same-day news.
+
+GDELT raw archives are large, so monthly sampling downloads one archive per calendar month, weekly sampling downloads one per seven-day interval, and daily sampling downloads every date. Unsampled dates remain neutral; no sentiment interpolation is performed. The dashboard reports scored sentiment coverage separately for training, validation, and test rows. Cached files are reused on later runs. Older GKG records may not contain a page title; those records are skipped because a URL alone is not useful input for headline sentiment.
  
 
 Install [Ollama](https://ollama.com/download/windows), then download the default model once (requires internet):
 
 ```powershell
 ollama pull qwen2.5:3b
-python app.py
+python webapp.py
 ```
 
 Keep Ollama running and enable **Score headlines with local Qwen** in the browser. If Ollama is not running, start `ollama serve` in a separate terminal. The app calls `http://127.0.0.1:11434/api/chat` for headline sentiment and the final explanation. After the model download, inference runs locally without internet or an API key. First model loading may be slow; each request has a 180-second timeout.
@@ -88,6 +100,6 @@ Run the app with demo data, click **Run whole pipeline**, and capture the comple
 
 `python verify_qwen_run.py` repeats that dated integration run using `data_cache/news/75ea0783266ee5636a0f.csv` and local Qwen. The cached CSV must exist (it is not committed). Outputs `qwen_run_output.txt` and `qwen_run_audit.json` contain the preview, results, eligible headlines and actual model prompts/responses. These generated files are ignored by Git. Review Qwen's reasoning as well as its numbers: a score may be valid JSON but its wording may be imprecise.
 
-Unit tests: `python -m unittest discover -v` runs the full suite, including engine, download, explanation, graph, news, and translation tests. `python verify_real_run.py` exercises actual Tkinter callbacks with cached/downloaded 2023–2024 real history and saves `real_run_output.txt`.
+Unit tests: `python -m unittest discover -v` runs the full suite, including engine, download, explanation, GDELT, news, and translation tests. The supported interface is the local FastAPI browser dashboard started with `python webapp.py`.
 
 Translation tests: `python -m unittest test_translations -v`. Optional developer-only `python verify_translation_parity.py` uses Node and the original ZIPs in the sibling Assignment 1/2 directories; it matched 11 planner scenarios and all 120 forest vote fractions on a seeded test dataset. Node is not used by the application. Full GUI verification after integration produced 12 legal lot trades, $59.40 fees and $521.56 remaining cash on the four-stock 2023–2024 test.

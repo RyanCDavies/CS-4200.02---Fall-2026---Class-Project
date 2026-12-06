@@ -3,7 +3,7 @@ const state = {
   reconnectTimer: null,
   pending: false,
   failed: false,
-  sources: { prices: 'demo', news: 'demo' },
+  sources: { prices: 'demo', news: 'demo', gdelt: '' },
   logs: [],
   losses: {},
   report: null,
@@ -172,6 +172,7 @@ function startAnalysis() {
   const settings = {
     prices: state.sources.prices,
     news: state.sources.news,
+    news_sampling: value('gdelt-sampling'),
     train_end: value('train-end'),
     val_end: value('val-end'),
     hidden: value('hidden'),
@@ -217,7 +218,13 @@ function downloadNews() {
     action: 'download_news',
     tickers: value('tickers'),
     count: value('news-count'),
-    refresh: byId('refresh-cache').checked
+    refresh: byId('refresh-cache').checked,
+    mode: value('news-mode'),
+    sampling: value('gdelt-sampling'),
+    gdelt_path: state.sources.gdelt,
+    aliases: value('gdelt-aliases'),
+    start: value('start'),
+    end: value('end')
   });
   if (accepted) setPending(true);
 }
@@ -401,8 +408,8 @@ function renderSentiment(report) {
   byId('sentiment-mode').textContent = report.sentiment_enabled ? 'Local Qwen enabled' : 'Neutral scores';
   byId('sentiment-warning').textContent =
     coverage.train.distinct > 1
-      ? 'Training sentiment varies; the model can learn this feature. Coverage still depends on the selected news dates.'
-      : 'Training scores have no variation, so the ANN cannot learn a sentiment effect from this run.';
+      ? `Training sentiment varies; coverage is based on ${report.data.news_sampling || 'selected'} GDELT sampling.`
+      : `Training scores have no variation; the ANN cannot learn a sentiment effect from this run. Sampling: ${report.data.news_sampling || 'selected'}.`;
 }
 
 function renderTrades(report) {
@@ -502,6 +509,7 @@ byId('download-prices').addEventListener('click', downloadPrices);
 byId('download-news').addEventListener('click', downloadNews);
 byId('prices-file').addEventListener('change', event => uploadCsv('prices', event.target));
 byId('news-file').addEventListener('change', event => uploadCsv('news', event.target));
+byId('gdelt-file').addEventListener('change', event => uploadCsv('gdelt', event.target));
 byId('clear-activity').addEventListener('click', () => {
   state.logs = [];
   byId('activity-log').textContent = '';
